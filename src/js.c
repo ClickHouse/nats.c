@@ -275,10 +275,6 @@ js_unmarshalResponse(jsApiResponse *ar, nats_JSON **new_json, natsMsg *resp)
 
     memset(ar, 0, sizeof(jsApiResponse));
 
-    // Server can return zero length response
-    if (resp->dataLen == 0)
-        return NATS_OK;
-
     s = nats_JSONParse(&json, natsMsg_GetData(resp), natsMsg_GetDataLength(resp));
     if (s != NATS_OK)
         return NATS_UPDATE_ERR_STACK(s);
@@ -643,7 +639,10 @@ js_PublishMsg(jsPubAck **new_puback,jsCtx *js, natsMsg *msg,
         ttl = js->opts.Wait;
 
     IFOK_JSR(s, natsConnection_RequestMsg(&resp, js->nc, msg, ttl));
-    if (s == NATS_OK)
+    // The server can reply with an empty payload to a publish (for instance
+    // inside a batch). Accept it here rather than in `js_unmarshalResponse`,
+    // whose other callers rely on getting a non-NULL JSON object back.
+    if ((s == NATS_OK) && (natsMsg_GetDataLength(resp) > 0))
         s = js_unmarshalResponse(&ar, &json, resp);
     if (s == NATS_OK && json != NULL)
     {
@@ -729,8 +728,12 @@ _parsePubAck(natsMsg *msg, jsPubAck *pa, jsPubAckErr *pae, char *errTxt, size_t 
         nats_JSON           *json = NULL;
         jsApiResponse       ar;
 
+        memset(&ar, 0, sizeof(jsApiResponse));
+
         // Now unmarshal the API response and check if there was an error.
-        s = js_unmarshalResponse(&ar, &json, msg);
+        // An empty publish reply is accepted, see `js_PublishMsg`.
+        if (natsMsg_GetDataLength(msg) > 0)
+            s = js_unmarshalResponse(&ar, &json, msg);
         if (s == NATS_OK)
         {
             if (js_apiResponseIsErr(&ar))

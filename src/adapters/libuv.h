@@ -254,7 +254,9 @@ uvPollUpdate(natsLibuvEvents *nle, int eventType, bool add)
 static natsStatus
 uvAsyncAttach(natsLibuvEvents *nle, natsSock socket)
 {
-    natsStatus  s = NATS_OK;
+    natsStatus  s               = NATS_OK;
+    bool        pollInitialized = false;
+    int         res             = 0;
 
     nle->socket = socket;
     nle->events = UV_READABLE;
@@ -269,11 +271,14 @@ uvAsyncAttach(natsLibuvEvents *nle, natsSock socket)
     if (s == NATS_OK)
     {
 #if UV_VERSION_MAJOR <= 1
-        if (uv_poll_init_socket(nle->loop, nle->handle, nle->socket) != 0)
+        res = uv_poll_init_socket(nle->loop, nle->handle, nle->socket);
 #else
-        if (uv_poll_init(nle->loop, nle->handle, nle->socket) != 0)
+        res = uv_poll_init(nle->loop, nle->handle, nle->socket);
 #endif
+        if (res != 0)
             s = NATS_ERR;
+        else
+            pollInitialized = true;
     }
 
     if ((s == NATS_OK)
@@ -281,6 +286,18 @@ uvAsyncAttach(natsLibuvEvents *nle, natsSock socket)
         && (uv_poll_start(nle->handle, UV_READABLE, natsLibuvPoll) != 0))
     {
         s = NATS_ERR;
+    }
+
+    // On failure, do not leave a half-initialized poll handle behind: once
+    // `uv_poll_init` has succeeded, the handle is registered with the loop and
+    // can only be released through `uv_close`.
+    if ((s != NATS_OK) && (nle->handle != NULL))
+    {
+        if (pollInitialized)
+            uv_close((uv_handle_t*) nle->handle, uvHandleClosedCb);
+        else
+            free(nle->handle);
+        nle->handle = NULL;
     }
 
     return s;
@@ -312,6 +329,16 @@ uvFinalCloseCb(uv_handle_t* handle)
 {
     natsLibuvEvents *nle = (natsLibuvEvents*) handle->data;
     natsLibuvEvents_free(nle, true);
+}
+
+// Close callback of the scheduler when the very first attach has failed: the
+// library has not taken ownership of `nle`, and it releases its own connection
+// reference itself in that case, so the detached event must not be processed.
+static void
+uvFailedAttachCloseCb(uv_handle_t* handle)
+{
+    natsLibuvEvents *nle = (natsLibuvEvents*) handle->data;
+    natsLibuvEvents_free(nle, false);
 }
 
 static void
@@ -408,6 +435,7 @@ natsLibuv_Attach(void **userData, void *loop, natsConnection *nc, natsSock socke
     natsLibuvEvents *nle    = (natsLibuvEvents*) (*userData);
     natsStatus      s       = NATS_OK;
     bool            created = false;
+    bool            schedulerInitialized = false;
 
     sched = ((uv_key_get(&uvLoopThreadKey) != loop) ? true : false);
 
@@ -446,6 +474,7 @@ natsLibuv_Attach(void **userData, void *loop, natsConnection *nc, natsSock socke
 
         if (s == NATS_OK)
         {
+            schedulerInitialized = true;
             nle->nc              = nc;
             nle->loop            = uvLoop;
             nle->scheduler->data = (void*) nle;
@@ -465,7 +494,15 @@ natsLibuv_Attach(void **userData, void *loop, natsConnection *nc, natsSock socke
     if (s == NATS_OK)
         *userData = (void*) nle;
     else if (created)
-        natsLibuvEvents_free(nle, false);
+    {
+        // The scheduler is registered with the loop once `uv_async_init` has
+        // succeeded, so it (and `nle`, which it points to) can only be freed
+        // from its close callback.
+        if (schedulerInitialized)
+            uv_close((uv_handle_t*) nle->scheduler, uvFailedAttachCloseCb);
+        else
+            natsLibuvEvents_free(nle, false);
+    }
 
     return s;
 }
@@ -485,11 +522,15 @@ natsLibuv_Read(void *userData, bool add)
     natsStatus      s    = NATS_OK;
     bool            sched;
 
-    // If we remove, first stop polling immediately, then proceed as usual.
-    if (!add)
-        uv_poll_stop(nle->handle);
-
     sched = ((uv_key_get(&uvLoopThreadKey) != nle->loop) ? true : false);
+
+    // If we remove, first stop polling immediately, then proceed as usual.
+    // Libuv is not thread-safe, so this is only done from the event loop
+    // thread: from any other thread, `nle->handle` belongs to the running
+    // loop and the poll is stopped by the scheduled removal instead. The
+    // handle is also already released if both events have been removed.
+    if (!add && !sched && (nle->handle != NULL))
+        uv_poll_stop(nle->handle);
 
     // If this call is made from a different thread than the event loop's
     // thread, or if there are already scheduled events, then schedule
