@@ -6337,31 +6337,31 @@ void test_natsSock_ShuffleIPs(void)
     natsSock_Init(&ctx);
     ctx.noRandomize = true;
     list = head;
-    natsSock_ShuffleIPs(&ctx, tmp, sizeof(tmp), &list, 10);
+    natsSock_ShuffleIPs(&ctx, tmp, (int) (sizeof(tmp) / sizeof(tmp[0])), &list, 10);
     testCond((list == head) && listOrder(list, true));
 
     test("Shuffling bad args 2: ");
     natsSock_Init(&ctx);
     list = head;
-    natsSock_ShuffleIPs(&ctx, tmp, sizeof(tmp), NULL, 10);
+    natsSock_ShuffleIPs(&ctx, tmp, (int) (sizeof(tmp) / sizeof(tmp[0])), NULL, 10);
     testCond((list == head) && listOrder(list, true));
 
     test("Shuffling bad args 1: ");
     natsSock_Init(&ctx);
     list = head;
-    natsSock_ShuffleIPs(&ctx, tmp, sizeof(tmp), &list, 0);
+    natsSock_ShuffleIPs(&ctx, tmp, (int) (sizeof(tmp) / sizeof(tmp[0])), &list, 0);
     testCond((list == head) && listOrder(list, true));
 
     test("No shuffling count==1: ");
     natsSock_Init(&ctx);
     list = head;
-    natsSock_ShuffleIPs(&ctx, tmp, sizeof(tmp), &list, 1);
+    natsSock_ShuffleIPs(&ctx, tmp, (int) (sizeof(tmp) / sizeof(tmp[0])), &list, 1);
     testCond((list == head) && listOrder(list, true));
 
     test("Shuffling: ");
     natsSock_Init(&ctx);
     list = head;
-    natsSock_ShuffleIPs(&ctx, tmp, sizeof(tmp), &list, 10);
+    natsSock_ShuffleIPs(&ctx, tmp, (int) (sizeof(tmp) / sizeof(tmp[0])), &list, 10);
     testCond(listOrder(list, false));
 
     // Reorder the list, and we will try with a tmp buffer too small,
