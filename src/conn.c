@@ -3011,7 +3011,10 @@ natsConn_processMsg(natsConnection *nc, char *buf, int bufLen)
     }
 
     sid = nc->ps->ma.sid;
-    if (sid == nc->respMux.sid)
+    // The response multiplexer is not initialized (and its `sid` is 0) until
+    // the first request, so an unsolicited message for SID 0 must not be
+    // dispatched to it.
+    if ((nc->respMux.sid > 0) && (sid == nc->respMux.sid))
     {
         natsMutex_Unlock(nc->subsMu);
         _respHandler(nc, msg);
